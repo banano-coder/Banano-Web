@@ -442,6 +442,12 @@ This project is a static-first web application built with Astro.js. It is design
 2. **Synchronize limits**: Modify `adminUrl` construction to include `limit=100` so that it retrieves up to 100 matching products, preventing metadata and stock mismatches.
 3. **Verify compilation**: Run the build script to ensure correctness.
 
+## Detailed Plan: Vercel Node.js 22.x Adapter Fix
+1. **Update Adapter**: Upgrade `@astrojs/vercel` from `8.0.0` to `8.2.11` in `package.json` so Vercel Serverless Functions resolve `nodejs22.x` instead of falling back to `nodejs18.x`.
+2. **Resolve Peer Dependency Conflict**: Remove unused `@astrojs/node` from `package.json` to avoid `ERESOLVE` conflicts with `astro@5.0.0` during clean CI installs.
+3. **Verify Build Output**: Run `npm run build` and verify `.vercel/output/functions/_render.func/.vc-config.json` targets `"runtime": "nodejs22.x"`.
+
+
 
 
 
