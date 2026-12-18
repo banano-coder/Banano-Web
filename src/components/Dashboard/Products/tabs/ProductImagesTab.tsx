@@ -3,8 +3,9 @@ import { Button } from '@/components/ui/button';
 import { FetchData } from '@/services/fetch';
 import { API_ENDPOINTS } from '@/services/api';
 import type { Product, ProductImage, Variant } from '@/types';
-import { Loader2, Upload, Star, RefreshCw, Trash, AlertTriangle, X } from 'lucide-react';
+import { Loader2, Upload, Star, RefreshCw, Trash, AlertTriangle, X, Link as LinkIcon } from 'lucide-react';
 import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
     AlertDialog,
@@ -38,6 +39,7 @@ export const ProductImagesTab: React.FC<ProductImagesTabProps> = ({ product }) =
     // Let's add a robust selector for upload.
 
     const [uploadVariantId, setUploadVariantId] = useState<string>("generic");
+    const [imageUrlInput, setImageUrlInput] = useState<string>("");
     const [imageToDelete, setImageToDelete] = useState<number | null>(null);
 
     const fetchRes = async () => {
@@ -88,6 +90,33 @@ export const ProductImagesTab: React.FC<ProductImagesTabProps> = ({ product }) =
         } finally {
             setUploading(false);
             e.target.value = '';
+        }
+    };
+
+    const handleAddByUrl = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmedUrl = imageUrlInput.trim();
+        if (!trimmedUrl) return;
+
+        setUploading(true);
+        try {
+            setError(null);
+            const payload: Record<string, any> = { url: trimmedUrl };
+            if (uploadVariantId && uploadVariantId !== "generic") {
+                payload.id_variante_producto = parseInt(uploadVariantId, 10);
+            }
+            await FetchData(
+                API_ENDPOINTS.PRODUCTS.IMAGES(product.id_producto),
+                'POST',
+                { body: payload }
+            );
+            setImageUrlInput("");
+            fetchRes();
+        } catch (err: any) {
+            console.error("Error registering image URL", err);
+            setError(err.message || "Error al registrar la URL de imagen");
+        } finally {
+            setUploading(false);
         }
     };
 
@@ -208,6 +237,24 @@ export const ProductImagesTab: React.FC<ProductImagesTabProps> = ({ product }) =
                     </div>
                 </div>
             </div>
+
+            <form onSubmit={handleAddByUrl} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 bg-muted/30 p-2 rounded-lg">
+                <div className="relative flex-1">
+                    <LinkIcon className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                        type="url"
+                        value={imageUrlInput}
+                        onChange={(e) => setImageUrlInput(e.target.value)}
+                        placeholder="O pega la URL de Cloudflare R2 (https://pub-a35af1c0dd6b4c369f3bc2afa6bce39e.r2.dev/...)"
+                        disabled={uploading}
+                        className="h-8 pl-8 text-xs bg-background/50"
+                    />
+                </div>
+                <Button type="submit" variant="secondary" size="sm" disabled={uploading || !imageUrlInput.trim()} className="h-8 whitespace-nowrap">
+                    {uploading ? <Loader2 className="mr-2 h-3 w-3 animate-spin" /> : <LinkIcon className="mr-2 h-3 w-3" />}
+                    Agregar URL
+                </Button>
+            </form>
 
             {loading ? (
                 <div className="text-center py-10 text-muted-foreground">Cargando galería...</div>
