@@ -670,14 +670,33 @@ const OrdersManagerContent: React.FC<{ hideHeader?: boolean }> = ({ hideHeader =
                                         <tr><th className="p-3 text-left font-medium">Producto</th><th className="p-3 text-center font-medium">Cant</th><th className="p-3 text-right font-medium">Precio Unit.</th><th className="p-3 text-right font-medium">Total</th></tr>
                                     </thead>
                                     <tbody className="divide-y">
-                                        {selectedOrder.items?.map((item, idx) => (
+                                        {selectedOrder.items?.map((item: any, idx) => (
                                             <tr key={idx} className="hover:bg-muted/10">
-                                                <td className="p-3">{item.nombre_producto}</td>
+                                                <td className="p-3">
+                                                    <div className="flex items-center gap-2">
+                                                        <span>{item.nombre_producto}</span>
+                                                        {item.es_regalo && (
+                                                            <span className="inline-flex items-center rounded-full bg-pink-500/15 px-2 py-0.5 text-[10px] font-bold text-pink-600 dark:text-pink-400">
+                                                                Regalo
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </td>
                                                 <td className="p-3 text-center">{item.cantidad}</td>
                                                 <td className="p-3 text-right">${(item.precio_unitario || 0).toLocaleString('es-CO')}</td>
                                                 <td className="p-3 text-right font-medium">${(item.subtotal || 0).toLocaleString('es-CO')}</td>
                                             </tr>
                                         ))}
+                                        {Number((selectedOrder as any).descuento_pct || 0) > 0 && (
+                                            <tr className="bg-emerald-500/5 text-emerald-600">
+                                                <td colSpan={3} className="p-3 text-right font-semibold text-xs">
+                                                    Descuento Divisas ({Number((selectedOrder as any).descuento_pct)}%)
+                                                </td>
+                                                <td className="p-3 text-right font-semibold text-xs">
+                                                    -${Number((selectedOrder as any).descuento_monto_usd || 0).toFixed(2)}
+                                                </td>
+                                            </tr>
+                                        )}
                                         <tr className="bg-muted/20">
                                             <td colSpan={3} className="p-3 text-right font-bold">Total General</td>
                                             <td className="p-3 text-right font-bold text-primary text-lg">${(Number(selectedOrder.total || (selectedOrder as any).total_estimado) || 0).toLocaleString('es-CO', { minimumFractionDigits: 2 })}</td>

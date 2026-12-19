@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { 
     Search, ShoppingCart, User, Phone, Mail, Hash, 
-    ArrowLeft, ArrowRight, Plus, Minus, CheckCircle, Package, Info, Loader2, LayoutGrid, X, DollarSign, AlertTriangle
+    ArrowLeft, ArrowRight, Plus, Minus, CheckCircle, Package, Info, Loader2, LayoutGrid, X, DollarSign, AlertTriangle, Gift, Percent
 } from 'lucide-react';
 import { FetchData } from '@/services/fetch';
 import { API_ENDPOINTS } from '@/services/api';
@@ -83,13 +83,52 @@ export const POSSystem = () => {
     ]);
 
     const [aplicarPorcentaje, setAplicarPorcentaje] = useState(false);
+    const [aplicarDescuento, setAplicarDescuento] = useState(false);
+    const [descuentoPctInput, setDescuentoPctInput] = useState('');
+    const [variantCosts, setVariantCosts] = useState<Record<number, number>>({});
+
+    const isAllDivisas = pagos.length > 0 && pagos.every(p => {
+        const acc = cuentas.find(c => String(c.id_cuenta) === p.id_cuenta);
+        return acc && !acc.es_cashea && (acc.moneda === 'USD' || acc.moneda === 'COP');
+    });
 
     const appliesMarkup = aplicarPorcentaje;
-    const subtotal = cart.reduce((acc, item) => acc + (item.precio * item.cantidad), 0);
-    // El total esperado: si appliesMarkup es true, aplica incremento completo al total;
-    // el backend inflará los precios. En el frontend mostramos el total base.
-    const targetSubtotal = (appliesMarkup && incrementoPct > 0) ? subtotal * (1 + (incrementoPct / 100)) : subtotal;
+    const rawDiscountPct = parseFloat(descuentoPctInput || '0');
+    const validDiscountPct = Number.isFinite(rawDiscountPct) ? Math.max(0, rawDiscountPct) : 0;
+    const appliesDiscount = aplicarDescuento && isAllDivisas && !appliesMarkup;
+
+    const paidItemsWithCost = cart.filter(item => !item.es_regalo && Number(item.precio_base) > 0 && Number(item.costo) > 0);
+    const maxDiscountPct = paidItemsWithCost.length > 0
+        ? Math.min(
+            ...paidItemsWithCost.map(item => {
+                const price = Number(item.precio_base);
+                const cost = Number(item.costo);
+                return Math.max(0, Math.floor(((price - cost) / price) * 10000) / 100);
+            })
+        )
+        : 100;
+
+    const descuentoExcedeCosto = appliesDiscount && paidItemsWithCost.length > 0 && validDiscountPct > maxDiscountPct;
+    const descuentoInvalido = appliesDiscount && (validDiscountPct < 0 || validDiscountPct > 100 || descuentoExcedeCosto);
+    const effectiveDiscountPct = (appliesDiscount && !descuentoInvalido) ? validDiscountPct : 0;
+
+    const subtotal = cart.reduce((acc, item) => acc + (item.es_regalo ? 0 : (item.precio * item.cantidad)), 0);
+    const targetSubtotal = (appliesMarkup && incrementoPct > 0)
+        ? +(subtotal * (1 + (incrementoPct / 100))).toFixed(2)
+        : (effectiveDiscountPct > 0
+            ? +cart.reduce((acc, item) => {
+                if (item.es_regalo) return acc;
+                return acc + +(item.precio * item.cantidad * (1 - (effectiveDiscountPct / 100))).toFixed(2);
+            }, 0).toFixed(2)
+            : +subtotal.toFixed(2));
+    const discountAmountUsd = effectiveDiscountPct > 0 ? Math.max(0, +(subtotal - targetSubtotal).toFixed(2)) : 0;
     const totalItems = cart.reduce((acc, item) => acc + item.cantidad, 0);
+
+    useEffect(() => {
+        if (!isAllDivisas && aplicarDescuento) {
+            setAplicarDescuento(false);
+        }
+    }, [isAllDivisas, aplicarDescuento]);
 
     // Metadata for brand mapping
     const [brands, setBrands] = useState<any[]>([]);
@@ -167,16 +206,16 @@ export const POSSystem = () => {
         fetchCuentas();
     }, []);
 
-    // Sincronizar monto cuando cambia el subtotal o el estado de pago (appliesMarkup)
+    // Sincronizar monto cuando cambia el subtotal, el incremento o el descuento en divisas
     useEffect(() => {
         setPagos(prev => {
-            const targetAmount = (appliesMarkup && incrementoPct > 0) ? subtotal * (1 + (incrementoPct / 100)) : subtotal;
+            const targetAmount = targetSubtotal;
             if (prev.length === 1) {
                 const row = prev[0];
                 const rate = parseFloat(row.tasa_cambio || '1');
 
-                const newUsd = targetAmount > 0 ? targetAmount.toFixed(2) : '';
-                const newReal = targetAmount > 0 ? (targetAmount * rate).toFixed(2) : '';
+                const newUsd = targetAmount > 0 ? targetAmount.toFixed(2) : (cart.length > 0 ? '0.00' : '');
+                const newReal = targetAmount > 0 ? (targetAmount * rate).toFixed(2) : (cart.length > 0 ? '0.00' : '');
                 
                 if (row.monto_usd === newUsd && row.monto_real === newReal) {
                     return prev;
@@ -206,14 +245,14 @@ export const POSSystem = () => {
             }
             return prev;
         });
-    }, [subtotal, appliesMarkup, incrementoPct, cuentas]);
+    }, [targetSubtotal, cart.length, cuentas]);
 
     // (Eliminado: Sincronizar precios de ítems del carrito según el estado del pago VES (Bs))
     // Los precios en USD deben mantenerse como base, el recargo del 30% solo se aplica al monto_real en Bs.
 
     const addPago = () => {
         const currentPaidUsd = pagos.reduce((acc, p) => acc + parseFloat(p.monto_usd || '0'), 0);
-        const targetAmount = (appliesMarkup && incrementoPct > 0) ? subtotal * (1 + (incrementoPct / 100)) : subtotal;
+        const targetAmount = targetSubtotal;
         const remainingUsd = Math.max(0, targetAmount - currentPaidUsd);
         
         const defaultAcc = cuentas.find((c: any) => c.moneda === 'USD') || cuentas[0];
@@ -370,9 +409,15 @@ export const POSSystem = () => {
         // - Solo VES: el incremento va sobre el total completo
         // - Cashea: el backend infla, el frontend valida contra el total base
         // - Mixto no-VES/no-Cashea: precio base
-        const targetAmount = (appliesMarkup && incrementoPct > 0)
-            ? subtotal * (1 + (incrementoPct / 100))
-            : subtotal;
+        const targetAmount = targetSubtotal;
+        if (descuentoInvalido) {
+            if (descuentoExcedeCosto) {
+                setError(`El descuento (${validDiscountPct}%) excede el costo de uno o más productos. Máximo permitido: ${maxDiscountPct.toFixed(2)}%.`);
+            } else {
+                setError("El porcentaje de descuento debe estar entre 0% y 100%.");
+            }
+            return;
+        }
         const paidTotal = pagos.reduce((acc, p) => acc + parseFloat(p.monto_usd || '0'), 0);
         const diff = targetAmount - paidTotal;
         if (Math.abs(diff) >= 0.01) {
@@ -395,8 +440,8 @@ export const POSSystem = () => {
                 setError(`Para la cuenta "${acc.nombre}", el método de pago debe ser obligatoriamente 'Cashea'.`);
                 return;
             }
-            const usdVal = parseFloat(p.monto_usd);
-            if (isNaN(usdVal) || usdVal <= 0) {
+            const usdVal = parseFloat(p.monto_usd || '0');
+            if (targetAmount > 0 && (isNaN(usdVal) || usdVal <= 0)) {
                 setError("El monto de cada pago debe ser mayor a 0.");
                 return;
             }
@@ -407,7 +452,8 @@ export const POSSystem = () => {
             const payload = {
                 items: cart.map(item => ({
                     id_variante_producto: item.id,
-                    cantidad: item.cantidad
+                    cantidad: item.cantidad,
+                    es_regalo: Boolean(item.es_regalo)
                 })),
                 cliente_cedula: customerData.cedula,
                 cliente_nombre: customerData.nombre,
@@ -420,6 +466,8 @@ export const POSSystem = () => {
                 monto_pago_real: parseFloat(parseFloat(pagos[0].monto_real || '0').toFixed(2)),
                 incremento_pct: appliesMarkup ? incrementoPct : 0,
                 aplicar_porcentaje: aplicarPorcentaje,
+                aplicar_descuento: appliesDiscount && effectiveDiscountPct > 0,
+                descuento_pct: effectiveDiscountPct,
                 pagos: pagos.map(p => {
                     const acc = cuentas.find(c => String(c.id_cuenta) === p.id_cuenta);
                     return {
@@ -451,6 +499,9 @@ export const POSSystem = () => {
             
             // Limpiar carrito y formulario
             setCart([]);
+            setAplicarDescuento(false);
+            setDescuentoPctInput('');
+            setAplicarPorcentaje(false);
             setCustomerData({
                 cedula: '',
                 nombre: '',
@@ -594,61 +645,114 @@ export const POSSystem = () => {
 
     const addVariantToCart = (product: any, variant: any, quantity: number) => {
         const variantId = variant.id_variante_producto || variant.id;
-        const existing = cart.find(item => item.id === variantId);
+        const cartKey = `${variantId}_paid`;
         const basePrice = Number(variant.precio_lista) || 0;
+        const cost = Number(variant.costo) || 0;
+
+        setVariantCosts(prev => ({ ...prev, [variantId]: cost }));
 
         const variantLabel = formatVariantLabel(variant.atributos_json);
         const displayName = variantLabel ? `${product.rawNombre || product.nombre} (${variantLabel})` : (product.rawNombre || product.nombre);
         const displayImage = variant.url_imagen || product.displayImage;
 
-        if (existing) {
-            setCart(cart.map(item => 
-                item.id === variantId 
-                ? { ...item, cantidad: item.cantidad + quantity }
-                : item
-            ));
-        } else {
-            setCart([...cart, {
+        setCart(prev => {
+            const existing = prev.find(item => item.cartKey === cartKey);
+            if (existing) {
+                return prev.map(item =>
+                    item.cartKey === cartKey
+                        ? { ...item, cantidad: item.cantidad + quantity, costo: cost || item.costo }
+                        : item
+                );
+            }
+            return [...prev, {
+                cartKey,
                 id: variantId,
                 nombre: displayName,
                 precio_base: basePrice,
                 precio: basePrice,
+                costo: cost,
                 cantidad: quantity,
-                imagen: displayImage
-            }]);
-        }
+                imagen: displayImage,
+                es_regalo: false
+            }];
+        });
     };
 
     const addToCart = (product: any) => {
         const variantId = product.default_variant_id || product.id_producto;
-        const existing = cart.find(item => item.id === variantId);
+        const cartKey = `${variantId}_paid`;
         const basePrice = Number(product.displayPrice) || 0;
+        const cachedCost = variantCosts[variantId] ?? 0;
 
-        if (existing) {
-            setCart(cart.map(item => 
-                item.id === variantId 
-                ? { ...item, cantidad: item.cantidad + 1 }
-                : item
-            ));
-        } else {
-            setCart([...cart, {
+        setCart(prev => {
+            const existing = prev.find(item => item.cartKey === cartKey);
+            if (existing) {
+                return prev.map(item =>
+                    item.cartKey === cartKey
+                        ? { ...item, cantidad: item.cantidad + 1 }
+                        : item
+                );
+            }
+            return [...prev, {
+                cartKey,
                 id: variantId,
                 nombre: product.nombre,
                 precio_base: basePrice,
                 precio: basePrice,
+                costo: cachedCost,
                 cantidad: 1,
-                imagen: product.displayImage
-            }]);
+                imagen: product.displayImage,
+                es_regalo: false
+            }];
+        });
+
+        // Cargar costo real de la variante para validar tope de descuento en tiempo real
+        if (variantCosts[variantId] === undefined && product.id_producto) {
+            FetchData<any>(API_ENDPOINTS.PRODUCTS.VARIANTS(product.id_producto))
+                .then(res => {
+                    const list = Array.isArray(res) ? res : res?.data || [];
+                    const found = list.find((v: any) => Number(v.id_variante_producto) === Number(variantId)) || list[0];
+                    if (found) {
+                        const realCost = Number(found.costo) || 0;
+                        setVariantCosts(prev => ({ ...prev, [variantId]: realCost }));
+                        setCart(prev => prev.map(item =>
+                            item.id === variantId ? { ...item, costo: realCost } : item
+                        ));
+                    }
+                })
+                .catch(() => {});
         }
     };
 
-    const removeFromCart = (productId: string) => {
-        setCart(cart.filter(item => item.id !== productId));
+    const toggleRegalo = (cartKey: string) => {
+        setCart(prev => {
+            const target = prev.find(i => i.cartKey === cartKey);
+            if (!target) return prev;
+            const nextRegalo = !target.es_regalo;
+            const nextKey = `${target.id}_${nextRegalo ? 'gift' : 'paid'}`;
+            const duplicate = prev.find(i => i.cartKey === nextKey);
+
+            if (duplicate) {
+                return prev
+                    .filter(i => i.cartKey !== cartKey)
+                    .map(i => i.cartKey === nextKey ? { ...i, cantidad: i.cantidad + target.cantidad } : i);
+            }
+
+            return prev.map(i =>
+                i.cartKey === cartKey
+                    ? { ...i, cartKey: nextKey, es_regalo: nextRegalo }
+                    : i
+            );
+        });
     };
 
-    const updateQuantity = (productId: string, delta: number) => {
-        setCart(cart.map(item => {
-            if (item.id === productId) {
+    const removeFromCart = (cartKey: string) => {
+        setCart(prev => prev.filter(item => item.cartKey !== cartKey));
+    };
+
+    const updateQuantity = (cartKey: string, delta: number) => {
+        setCart(prev => prev.map(item => {
+            if (item.cartKey === cartKey) {
                 const newQty = item.cantidad + delta;
                 return newQty > 0 ? { ...item, cantidad: newQty } : item;
             }
@@ -680,31 +784,58 @@ export const POSSystem = () => {
                 ) : (
                     <div className="space-y-2 lg:space-y-3">
                         {cart.map(item => (
-                            <div key={item.id} className="flex gap-2 lg:gap-3 items-center border-b border-border pb-2">
+                            <div key={item.cartKey} className={`flex gap-2 lg:gap-3 items-center border-b border-border pb-2 ${item.es_regalo ? 'bg-pink-500/5 rounded-lg px-1.5 py-1' : ''}`}>
                                 <img src={item.imagen} className="w-10 h-10 lg:w-12 lg:h-12 rounded object-contain border border-border bg-white dark:bg-black/20 flex-shrink-0" />
                                 <div className="flex-1 min-w-0">
-                                    <p className="text-[11px] lg:text-xs font-bold text-foreground truncate">{item.nombre}</p>
+                                    <div className="flex items-center gap-1.5">
+                                        <p className="text-[11px] lg:text-xs font-bold text-foreground truncate">{item.nombre}</p>
+                                        {item.es_regalo && (
+                                            <Badge className="bg-pink-500/15 text-pink-600 dark:text-pink-400 border-pink-500/30 text-[9px] px-1.5 py-0 font-bold flex-shrink-0">
+                                                Regalo
+                                            </Badge>
+                                        )}
+                                    </div>
                                     <div className="text-[10px] font-bold">
-                                        {appliesMarkup && incrementoPct > 0 ? (
+                                        {item.es_regalo ? (
+                                            <div className="flex items-center gap-1.5">
+                                                <span className="text-muted-foreground/60 line-through">${item.precio.toFixed(2)}</span>
+                                                <span className="text-pink-600 dark:text-pink-400">$0.00 (Obsequio)</span>
+                                            </div>
+                                        ) : appliesMarkup && incrementoPct > 0 ? (
                                             <div className="flex items-center gap-1.5">
                                                 <span className="text-muted-foreground/60 line-through">${item.precio.toFixed(2)}</span>
                                                 <span className="text-amber-500">${(item.precio * (1 + (incrementoPct / 100))).toFixed(2)}</span>
+                                            </div>
+                                        ) : effectiveDiscountPct > 0 ? (
+                                            <div className="flex items-center gap-1.5">
+                                                <span className="text-muted-foreground/60 line-through">${item.precio.toFixed(2)}</span>
+                                                <span className="text-emerald-600 dark:text-emerald-400">${(item.precio * (1 - (effectiveDiscountPct / 100))).toFixed(2)}</span>
                                             </div>
                                         ) : (
                                             <span className="text-primary">${item.precio.toFixed(2)}</span>
                                         )}
                                     </div>
                                 </div>
+                                <Button
+                                    type="button"
+                                    variant={item.es_regalo ? "default" : "outline"}
+                                    size="icon"
+                                    title={item.es_regalo ? "Quitar regalo (cobrar)" : "Marcar como regalo ($0.00)"}
+                                    className={`h-7 w-7 lg:h-6 lg:w-6 flex-shrink-0 ${item.es_regalo ? 'bg-pink-600 hover:bg-pink-700 text-white border-pink-600' : 'text-pink-600 border-pink-500/30 hover:bg-pink-500/10'}`}
+                                    onClick={() => toggleRegalo(item.cartKey)}
+                                >
+                                    <Gift className="h-3 w-3" />
+                                </Button>
                                 <div className="flex items-center border border-border rounded-md overflow-hidden bg-background flex-shrink-0">
-                                    <Button variant="ghost" size="icon" className="h-7 w-7 lg:h-6 lg:w-6 hover:bg-muted text-foreground" onClick={() => updateQuantity(item.id, -1)}>
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 lg:h-6 lg:w-6 hover:bg-muted text-foreground" onClick={() => updateQuantity(item.cartKey, -1)}>
                                         <Minus className="h-3 w-3"/>
                                     </Button>
                                     <span className="w-6 text-[10px] text-center font-bold text-foreground">{item.cantidad}</span>
-                                    <Button variant="ghost" size="icon" className="h-7 w-7 lg:h-6 lg:w-6 hover:bg-muted text-foreground" onClick={() => updateQuantity(item.id, 1)}>
+                                    <Button variant="ghost" size="icon" className="h-7 w-7 lg:h-6 lg:w-6 hover:bg-muted text-foreground" onClick={() => updateQuantity(item.cartKey, 1)}>
                                         <Plus className="h-3 w-3"/>
                                     </Button>
                                 </div>
-                                <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive/80 flex-shrink-0" onClick={() => removeFromCart(item.id)}>
+                                <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive/80 flex-shrink-0" onClick={() => removeFromCart(item.cartKey)}>
                                     <X className="h-3.5 w-3.5" />
                                 </Button>
                             </div>
@@ -935,13 +1066,79 @@ export const POSSystem = () => {
                             </div>
                             <Checkbox 
                                 checked={aplicarPorcentaje} 
-                                onCheckedChange={(checked) => setAplicarPorcentaje(!!checked)} 
+                                onCheckedChange={(checked) => {
+                                    const val = !!checked;
+                                    setAplicarPorcentaje(val);
+                                    if (val) setAplicarDescuento(false);
+                                }} 
                             />
                         </div>
                     )}
 
+                    {/* Descuento en Divisas */}
+                    <div className={`p-3 border rounded-xl space-y-2.5 animate-in fade-in duration-300 ${isAllDivisas ? 'bg-emerald-500/5 border-emerald-500/20' : 'bg-muted/30 border-border opacity-70'}`}>
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                                <Percent className={`h-4 w-4 flex-shrink-0 ${isAllDivisas ? 'text-emerald-600' : 'text-muted-foreground'}`} />
+                                <div className="flex flex-col">
+                                    <span>Aplicar descuento (Pagos en divisas)</span>
+                                    {!isAllDivisas && (
+                                        <span className="text-[10px] font-normal text-muted-foreground">
+                                            Disponible solo cuando todos los pagos son en USD o COP.
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                            <Checkbox
+                                checked={aplicarDescuento}
+                                disabled={!isAllDivisas}
+                                onCheckedChange={(checked) => {
+                                    const val = !!checked;
+                                    setAplicarDescuento(val);
+                                    if (val) setAplicarPorcentaje(false);
+                                }}
+                            />
+                        </div>
+
+                        {aplicarDescuento && isAllDivisas && (
+                            <div className="space-y-1.5 pt-1 border-t border-emerald-500/15">
+                                <div className="flex items-center gap-2">
+                                    <div className="relative flex-1">
+                                        <Input
+                                            type="number"
+                                            min="0"
+                                            max={paidItemsWithCost.length > 0 ? maxDiscountPct : 100}
+                                            step="0.5"
+                                            placeholder="Ej: 10"
+                                            value={descuentoPctInput}
+                                            onChange={(e) => setDescuentoPctInput(e.target.value.replace('-', ''))}
+                                            className="h-9 pr-8 bg-background border-emerald-500/30 text-xs font-bold"
+                                        />
+                                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">%</span>
+                                    </div>
+                                    {paidItemsWithCost.length > 0 && (
+                                        <span className="text-[10px] font-semibold text-muted-foreground whitespace-nowrap">
+                                            Máx: <strong className="text-emerald-600">{maxDiscountPct.toFixed(2)}%</strong>
+                                        </span>
+                                    )}
+                                </div>
+                                {descuentoExcedeCosto && (
+                                    <p className="text-[10px] font-semibold text-red-500">
+                                        El descuento excede el costo de uno o más productos. Máximo permitido: {maxDiscountPct.toFixed(2)}%.
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
                     {/* Desglose de Totales */}
                     <div className="p-3 bg-muted/40 border border-border rounded-xl space-y-1.5 text-xs text-foreground font-inter">
+                        {discountAmountUsd > 0 && (
+                            <div className="flex justify-between font-medium text-emerald-600">
+                                <span>Descuento Divisas (-{effectiveDiscountPct}%):</span>
+                                <span className="font-bold">-${discountAmountUsd.toFixed(2)}</span>
+                            </div>
+                        )}
                         <div className="flex justify-between font-medium">
                             <span className="text-muted-foreground">Total Venta:</span>
                             <span className="font-bold">${targetSubtotal.toFixed(2)}</span>
@@ -999,7 +1196,7 @@ export const POSSystem = () => {
                         </>
                     ) : (
                         <>
-                            <CheckCircle className="h-4 w-4 lg:h-5 lg:w-5" /> Confirmar Venta • ${subtotal.toFixed(2)}
+                            <CheckCircle className="h-4 w-4 lg:h-5 lg:w-5" /> Confirmar Venta • ${targetSubtotal.toFixed(2)}
                         </>
                     )}
                 </Button>
